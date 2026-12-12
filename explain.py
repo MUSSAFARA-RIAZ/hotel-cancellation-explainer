@@ -1,8 +1,8 @@
 """LIME and SHAP for the hotel cancellation model.
 
 This is the same logic as the notebook (notebooks/01_step1_model_development.ipynb, sections 11-16):
-  * SHAP: TreeSHAP with background data (lecture 20)
-  * LIME: zone-based local linear surrogate fitted with ordinary least squares (lecture 19)
+  * SHAP: TreeSHAP with background data
+  * LIME: zone-based local linear surrogate fitted with ordinary least squares
 Both explain the same output: the log-odds of cancellation.
 """
 import json
@@ -16,7 +16,6 @@ from sklearn.linear_model import LinearRegression
 
 ROOT = Path(__file__).parent
 TOP_K = 3
-INT_MIN_HALF_WIDTH = 1.0   # count features move in whole units, so their zone reaches at least +/- 1
 
 
 def load_context():
@@ -56,45 +55,71 @@ def predict_proba(ctx, df):
     return ctx["pipe"].predict_proba(df[ctx["meta"]["features"]])[0]
 
 
-def explain_lime(ctx, x, seed=42, r=None, n=None):
-    """Lecture 19: draw samples in a zone of r standard deviations around x, query the model,
-    fit a linear model, report local R2. `x` is a Series with the 23 original features."""
+def is_valid(ctx, Z):
+    """Same hard rules the app applies to user input: at least one guest, arrival day exists in the month."""
+    dim = ctx["cfg"]["days_in_month"]
+    guests = (Z["adults"] + Z["children"] + Z["babies"]) >= 1
+    day_ok = Z["arrival_date_day_of_month"] <= Z["arrival_date_month"].map(dim)
+    return (guests & day_ok).to_numpy()
+
+
+def sample_zone(ctx, x, r, p_switch, rng, n):
+    """Zone Z_r(x) = {z : |z_j - x_j| <= r * s_j}, sampled uniformly.
+    Whole-number features take only whole numbers inside the zone."""
+    meta, cfg = ctx["meta"], ctx["cfg"]
+    sd, fmin, fmax, ints, cat_freq = cfg["feat_sd"], cfg["feat_min"], cfg["feat_max"], cfg["int_features"], cfg["cat_freq"]
+    Z = pd.DataFrame({c: np.repeat(x[c], n) for c in meta["features"]})
+    for c in meta["numeric_features"]:
+        lo = max(x[c] - r * sd[c], fmin[c])                    # zone edge, kept inside the observed range
+        hi = min(x[c] + r * sd[c], fmax[c])
+        if c in ints:
+            Z[c] = rng.choice(np.arange(np.ceil(lo), np.floor(hi) + 1), n)
+        else:
+            Z[c] = rng.uniform(lo, hi, n)
+    for c in meta["categorical_features"]:
+        # categorical features: keep x's category, or with probability p_switch draw one from training frequencies
+        switch = rng.random(n) < p_switch
+        Z.loc[switch, c] = rng.choice(cat_freq[c].index, switch.sum(), p=cat_freq[c].values)
+    return Z
+
+
+def explain_lime(ctx, x, seed=42, r=None, n=None, p_switch=None):
+    """LIME: valid samples in the zone around x, query the model, fit least squares, report local R2.
+    `x` is a Series with the 23 original features."""
     meta, cfg = ctx["meta"], ctx["cfg"]
     FEATURES, NUM, CAT = meta["features"], meta["numeric_features"], meta["categorical_features"]
     r = float(cfg["lime_radius"]) if r is None else r
     n = int(cfg["lime_n_samples"]) if n is None else n
-    sd, lo, hi = cfg["feat_sd"], cfg["feat_min"], cfg["feat_max"]
-    ints, cat_freq, p_switch = cfg["int_features"], cfg["cat_freq"], cfg["lime_p_switch"]
+    p_switch = float(cfg["lime_p_switch"]) if p_switch is None else p_switch
+    sd = cfg["feat_sd"]
 
     rng = np.random.default_rng(seed)
-    Z = pd.DataFrame({c: np.repeat(x[c], n) for c in FEATURES})
-    D = pd.DataFrame(index=range(n))                          # surrogate inputs
+    parts, have, drawn = [], 0, 0
+    while have < n:                                            # keep only valid synthetic bookings
+        Z = sample_zone(ctx, x, r, p_switch, rng, n)
+        Z = Z[is_valid(ctx, Z)]
+        parts.append(Z); have += len(Z); drawn += n
+    Z = pd.concat(parts, ignore_index=True).iloc[:n]
+    D = pd.DataFrame(index=Z.index)
     for c in NUM:
-        half = r * sd[c]                                       # zone: r standard deviations either side
-        if c in ints:
-            half = max(half, INT_MIN_HALF_WIDTH)
-        z = x[c] + rng.uniform(-half, half, n)                 # uniform inside the zone
-        z = np.clip(z, lo[c], hi[c])                           # stay inside the observed range
-        if c in ints:
-            z = np.round(z)                                    # counts stay whole numbers
-        Z[c] = z
-        D[c] = (z - x[c]) / sd[c]                              # change in standard deviations
+        D[c] = (Z[c] - x[c]) / sd[c]                           # change in standard deviations
     for c in CAT:
-        switch = rng.random(n) < p_switch
-        Z.loc[switch, c] = rng.choice(cat_freq[c].index, switch.sum(), p=cat_freq[c].values)
         D[c] = (Z[c] == x[c]).astype(float)                    # 1 = same category as x
+    fixed = [c for c in FEATURES if D[c].nunique() == 1]       # cannot vary inside the zone: no LIME weight
+    varied = [c for c in FEATURES if c not in fixed]
     y = model_output(ctx, Z)
-    g = LinearRegression().fit(D, y)                           # ordinary least squares
-    at_x = pd.DataFrame([{**{c: 0.0 for c in NUM}, **{c: 1.0 for c in CAT}}])[D.columns]
-    coef = pd.Series(g.coef_, index=D.columns)[FEATURES]
-    black_box = float(model_output(ctx, pd.DataFrame([x]))[0])
-    return {"coef": coef, "r2": float(g.score(D, y)),          # local R2 = 1 - SSE/SST on zone samples
-            "local_pred": float(g.predict(at_x)[0]), "black_box_pred": black_box,
-            "radius": r, "n_samples": n, "seed": seed}
+    g = LinearRegression().fit(D[varied], y)                   # ordinary least squares
+    at_x = pd.DataFrame([{c: (1.0 if c in CAT else 0.0) for c in varied}])
+    coef = pd.Series(0.0, index=FEATURES)
+    coef[varied] = g.coef_
+    return {"coef": coef, "fixed": fixed, "r2": float(g.score(D[varied], y)),
+            "local_pred": float(g.predict(at_x)[0]),
+            "black_box_pred": float(model_output(ctx, pd.DataFrame([x]))[0]),
+            "rejected_share": 1 - have / drawn, "radius": r, "n_samples": n, "p_switch": p_switch, "seed": seed}
 
 
 def explain_shap(ctx, df_row):
-    """Lecture 20: TreeSHAP with background data. Returns values, baseline and reconstruction check."""
+    """TreeSHAP with background data. Returns values, baseline and reconstruction check."""
     FEATURES = ctx["meta"]["features"]
     sv = ctx["shap_explainer"](ctx["pre"].transform(df_row[FEATURES]))
     sv.feature_names = FEATURES

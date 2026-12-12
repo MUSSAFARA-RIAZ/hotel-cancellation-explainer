@@ -5,8 +5,18 @@ headless = true
 gatherUsageStats = false
 
 [theme]
-base = "light"
-primaryColor = "#3B5BDB"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F3F5FA"
-textColor = "#1F2937"
+base = "dark"
+primaryColor = "#22D3EE"
+backgroundColor = "#060A12"
+secondaryBackgroundColor = "#111B2E"
+textColor = "#F1F5F9"
+borderColor = "#1C2A3E"
+linkColor = "#67E8F9"
+showWidgetBorder = true
+baseRadius = "14px"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap, system-ui, sans-serif"
+headingFont = "Instrument Sans:https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@500;600;700&display=swap, Inter, system-ui, sans-serif"
+
+[theme.sidebar]
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#16233A"

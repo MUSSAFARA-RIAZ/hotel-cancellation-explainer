@@ -9,7 +9,7 @@ import streamlit as st
 
 import explain as ex
 
-st.set_page_config(page_title="Booking Cancellation Explainer", page_icon="🏨", layout="wide")
+st.set_page_config(page_title="Booking Cancellation Explainer", layout="wide")
 
 UP, DOWN = "#FF0051", "#008BFB"   # same red / blue as SHAP's own plots, used everywhere
 
@@ -25,7 +25,7 @@ FEATURES, CAT = meta["features"], meta["categorical_features"]
 SCALE, THRESHOLD = cfg["scale"], meta["threshold"]
 INTS = set(cfg["int_features"])
 
-# ------------------------------------------------------------------ labels and help
+# labels and help
 LABEL = {
     "hotel": "Hotel", "arrival_date_month": "Arrival month", "arrival_date_day_of_month": "Arrival day",
     "stays_in_weekend_nights": "Weekend nights", "stays_in_week_nights": "Week nights",
@@ -52,19 +52,19 @@ HELP = {
     "previous_bookings_not_canceled": "Earlier bookings by this guest that went ahead.",
 }
 SECTIONS = {
-    "🛏️ Stay": ["hotel", "arrival_date_month", "arrival_date_day_of_month", "stays_in_weekend_nights",
+    "Stay": ["hotel", "arrival_date_month", "arrival_date_day_of_month", "stays_in_weekend_nights",
                 "stays_in_week_nights", "reserved_room_type", "meal"],
-    "💳 Booking & price": ["lead_time", "deposit_type", "adr", "market_segment", "distribution_channel",
+    "Booking & price": ["lead_time", "deposit_type", "adr", "market_segment", "distribution_channel",
                            "customer_type", "days_in_waiting_list"],
-    "👥 Guests": ["adults", "children", "babies", "country", "required_car_parking_spaces",
+    "Guests": ["adults", "children", "babies", "country", "required_car_parking_spaces",
                  "total_of_special_requests"],
-    "🔁 Guest history": ["is_repeated_guest", "previous_cancellations", "previous_bookings_not_canceled"],
+    "Guest history": ["is_repeated_guest", "previous_cancellations", "previous_bookings_not_canceled"],
 }
 assert sorted(sum(SECTIONS.values(), [])) == sorted(FEATURES), "the form must cover every feature"
 DAYS_IN_MONTH = {"January": 31, "February": 29, "March": 31, "April": 30, "May": 31, "June": 30,
                  "July": 31, "August": 31, "September": 30, "October": 31, "November": 30, "December": 31}
 
-# ------------------------------------------------------------------ example bookings
+# example bookings
 TYPICAL = {c: (cfg["cat_freq"][c].idxmax() if c in CAT
                else int(meta["numeric_ranges"][c]["median"]) if c in INTS
                else float(meta["numeric_ranges"][c]["median"])) for c in FEATURES}
@@ -133,6 +133,11 @@ def show(f, x):
     return f"{LABEL[f]}: {v}"
 
 
+def fidelity(r2):
+    """Describe LIME's local R2 in words: excellent, good, moderate or poor."""
+    return "excellent" if r2 > 0.9 else "good" if r2 > 0.7 else "moderate" if r2 > 0.5 else "poor"
+
+
 def pct(v):
     return "<1%" if v < 0.005 else ">99%" if v > 0.995 else f"{v:.0%}"
 
@@ -161,9 +166,9 @@ def lime_chart(coef, x):
     return fig
 
 
-# ------------------------------------------------------------------ sidebar
+# sidebar
 with st.sidebar:
-    st.markdown("### 🏨 About this app")
+    st.markdown("### About this app")
     st.write("Predicts whether a hotel booking will be **cancelled** and explains *why*, using two "
              "explanation methods: **SHAP** and **LIME**.")
     tm = meta["test_metrics"]
@@ -173,13 +178,14 @@ with st.sidebar:
     m2.metric("F1", f"{tm['f1']:.3f}")
     st.caption(f"Scores on {meta['test_rows']:,} held-out test bookings. Trained on {meta['train_rows']:,} "
                "bookings from two Portuguese hotels (2015-2017). The app only loads the saved model; it never retrains.")
-    with st.expander("⚙️ Explanation settings"):
+    with st.expander("Explanation settings"):
         seed = int(st.number_input("LIME random seed", min_value=0, max_value=10_000, value=42, step=1,
                                    help="LIME uses random samples. Change the seed to see how stable it is."))
-        st.caption(f"LIME zone radius: {float(cfg['lime_radius']):g} SD · {int(cfg['lime_n_samples']):,} samples  \n"
+        st.caption(f"LIME zone radius: {float(cfg['lime_radius']):g} SD · {int(cfg['lime_n_samples']):,} samples · "
+                   f"category switch rate {float(cfg['lime_p_switch']):g}  \n"
                    f"SHAP background: {len(cfg['shap_background'])} training bookings")
 
-# ------------------------------------------------------------------ header + input
+# header + input
 st.title("Will this booking be cancelled?")
 st.markdown("Describe a booking, then press **Predict**. Every field already holds a typical value, "
             "so change only what you know.")
@@ -197,23 +203,23 @@ with st.form("booking_form", border=True):
             for i, c in enumerate(feats):
                 with cols[i % 3]:
                     inputs[c] = widget(c)
-    submitted = st.form_submit_button("🔮 Predict", type="primary", width="stretch")
+    submitted = st.form_submit_button("Predict", type="primary", width="stretch")
 
 if submitted:
     errors, warns = validate(inputs)
     if errors:
         st.session_state.pop("saved_booking", None)
         for e in errors:
-            st.error(e, icon="⛔")
+            st.error(e)
     else:
         st.session_state["saved_booking"] = inputs
         st.session_state["saved_warns"] = warns
 
 if "saved_booking" not in st.session_state:
-    st.info("Fill in the booking above and press **Predict**, or click one of the examples.", icon="👆")
+    st.info("Fill in the booking above and press **Predict**, or click one of the examples.")
     st.stop()
 
-# ------------------------------------------------------------------ compute
+# compute
 booking = st.session_state["saved_booking"]
 row = ex.to_frame(ctx, booking)
 x = row.iloc[0]
@@ -227,17 +233,17 @@ ups, downs = driver_list(shp["values"], x, +1), driver_list(shp["values"], x, -1
 
 st.divider()
 for w in st.session_state.get("saved_warns", []):
-    st.warning(w, icon="⚠️")
+    st.warning(w)
 
-# ------------------------------------------------------------------ result card
-level, color = (("High risk", "red") if p >= 0.6 else ("Medium risk", "orange") if cancel else ("Low risk", "green"))
+# result card
 with st.container(border=True):
     left, right = st.columns([1, 1.4], gap="large")
     with left:
         st.markdown("#### Result")
-        st.markdown(f"### {'❌ Likely to cancel' if cancel else '✅ Likely to stay'}")
-        st.badge(level, color=color)
-        st.metric("Chance of cancellation", pct(p))
+        st.markdown(f"### {'Likely to cancel' if cancel else 'Likely to stay'}")
+        k1, k2 = st.columns(2)
+        k1.metric("Chance of cancellation", pct(p))
+        k2.metric("Chance of staying", pct(1 - p))
         st.progress(p)
         st.caption(f"Predicted *cancel* when the chance is {THRESHOLD:.0%} or more "
                    "(threshold chosen on training data for the best F1).")
@@ -258,11 +264,11 @@ with st.container(border=True):
                 st.markdown("- nothing notable")
         st.caption("Compared with an average booking. Open the tabs below for details.")
 
-# ------------------------------------------------------------------ detail tabs
-scale_note = (f"ℹ️ Both methods explain the **{SCALE}** of cancellation, not the probability. "
+# detail tabs
+scale_note = (f"Both methods explain the **{SCALE}** of cancellation, not the probability. "
               "Positive values push towards *cancel*, negative values towards *stay*. "
               "Probability = 1 / (1 + e^−log-odds).")
-t_sum, t_shap, t_lime, t_cmp = st.tabs(["📝 Summary", "📊 SHAP", "🔍 LIME", "⚖️ Compare methods"])
+t_sum, t_shap, t_lime, t_cmp = st.tabs(["Summary", "SHAP", "LIME", "Compare methods"])
 
 with t_sum:
     st.markdown(f"The model gives this booking a **{pct(p)} chance of cancellation**, so it predicts "
@@ -273,10 +279,13 @@ with t_sum:
     st.markdown("**Second opinion from LIME:** after trying small changes to this booking, LIME finds these details "
                 f"matter most nearby: {', '.join(LABEL[f].lower() for f in ex.top_k(lime['coef']))}. "
                 f"The two methods share **{agree['n_shared']} of their top 3** details.")
+    if lime["r2"] < 0.7:
+        st.error(f"LIME's local R² is {lime['r2']:.2f} (below 0.7), so its second opinion should not be trusted "
+                 "for this booking.")
     if agree["n_shared"] < 2:
         st.warning("The two methods disagree on the most important details for this booking, so read the ranking "
                    "with care. They answer different questions: SHAP compares this booking with an average one, "
-                   "LIME shows what changes the prediction nearby.", icon="⚖️")
+                   "LIME shows what changes the prediction nearby.")
     with st.expander("Limits of these explanations", expanded=True):
         st.markdown(
             "- They show how the **model** behaves, not what **causes** a guest to cancel.\n"
@@ -310,9 +319,16 @@ with t_lime:
     l[1].metric("Black-box prediction", f"{lime['black_box_pred']:.3f}", border=True)
     l[2].metric("Surrogate prediction", f"{lime['local_pred']:.3f}", border=True)
     l[3].metric("Gap", f"{abs(lime['black_box_pred'] - lime['local_pred']):.3f}", border=True)
-    fid = "good" if lime["r2"] >= 0.8 else "moderate" if lime["r2"] >= 0.6 else "weak"
-    st.caption(f"Fidelity is **{fid}**. R² is computed on {lime['n_samples']:,} samples within "
-               f"{lime['radius']:g} standard deviations of this booking, all equally weighted "
+    st.markdown(f"Local fidelity: **{fidelity(lime['r2'])}** (bands: excellent > 0.9, good > 0.7, "
+                "moderate > 0.5, poor ≤ 0.5).")
+    if lime["r2"] < 0.7:
+        st.error("Local R² is below 0.7, so this LIME explanation should not be trusted "
+                 "here. Rely on SHAP for this booking.")
+    if lime["fixed"]:
+        st.info("These details cannot change inside the LIME zone for this booking, so LIME gives them no weight: "
+                + ", ".join(LABEL[f] for f in lime["fixed"]) + ".")
+    st.caption(f" R² is computed on {lime['n_samples']:,} samples within "
+               f"r = {lime['radius']:g} standard deviation(s) of this booking (impossible bookings removed), all equally weighted "
                f"(so weighted R² = plain R²). Predictions are in {SCALE}. Seed: {lime['seed']}.")
     st.pyplot(lime_chart(lime["coef"], x), clear_figure=True)
     st.caption("Numeric details: change per +1 standard deviation. Categories: effect of having this category. "
@@ -328,9 +344,9 @@ with t_cmp:
         st.caption("Directional agreement is N/A because no categorical detail is in both top-3 lists. For numeric "
                    "details a LIME coefficient is a slope while a SHAP value is a contribution, so signs are not comparable.")
     lt, stp = ex.top_k(lime["coef"]), ex.top_k(shp["values"])
-    rank = pd.DataFrame({"LIME": [LABEL[f] + (" ✅" if f in stp else "") for f in lt],
-                         "SHAP": [LABEL[f] + (" ✅" if f in lt else "") for f in stp]}, index=["#1", "#2", "#3"])
-    st.markdown("**Top 3 by importance** (✅ = in both lists)")
+    rank = pd.DataFrame({"LIME": [LABEL[f] + (" *" if f in stp else "") for f in lt],
+                         "SHAP": [LABEL[f] + (" *" if f in lt else "") for f in stp]}, index=["#1", "#2", "#3"])
+    st.markdown("**Top 3 by importance** (* = in both lists)")
     st.table(rank)
     feats = list(dict.fromkeys(ex.top_k(lime["coef"], 5) + ex.top_k(shp["values"], 5)))
     with st.expander("All values side by side"):
