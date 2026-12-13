@@ -153,34 +153,27 @@ def lime_chart(coef, x):
     return fig
 
 
-# sidebar
-with st.sidebar:
-    st.markdown("### About this app")
-    st.write("Predicts whether a hotel booking will be **cancelled** and explains *why*, using two "
-             "explanation methods: **SHAP** and **LIME**.")
-    tm = meta["test_metrics"]
-    st.markdown("**Model:** " + meta["final_model"])
+# header + about
+tm = meta["test_metrics"]
+head, about = st.columns([5, 1], vertical_alignment="bottom")
+head.title("Will this booking be cancelled?")
+with about.popover("About the model", icon=":material/info:", width="stretch"):
+    st.markdown(f"**{meta['final_model']}** predicts whether a booking will be cancelled. "
+                "**SHAP** and **LIME** explain *why*.")
     m1, m2 = st.columns(2)
     m1.metric("ROC-AUC", f"{tm['roc_auc']:.3f}")
     m2.metric("F1", f"{tm['f1']:.3f}")
     st.caption(f"Scores on {meta['test_rows']:,} held-out test bookings. Trained on {meta['train_rows']:,} "
                "bookings from two Portuguese hotels (2015-2017). The app only loads the saved model; it never retrains.")
-    with st.expander("Explanation settings"):
-        seed = int(st.number_input("LIME random seed", min_value=0, max_value=10_000, value=42, step=1,
-                                   help="LIME uses random samples. Change the seed to see how stable it is."))
-        st.caption(f"LIME zone radius: {float(cfg['lime_radius']):g} SD · {int(cfg['lime_n_samples']):,} samples · "
-                   f"category switch rate {float(cfg['lime_p_switch']):g}  \n"
-                   f"SHAP background: {len(cfg['shap_background'])} training bookings")
 
-# header + input
-st.title("Will this booking be cancelled?")
-st.markdown("Describe a booking, then press **Predict**. Every field already holds a typical value, "
-            "so change only what you know.")
-
-st.markdown("**Try an example:**")
+# step 1: input
+st.markdown("Every field already holds a typical value, so **change only what you know**, or start from an example.")
+st.markdown("##### 1 · Start from an example")
 pc = st.columns(len(PRESETS) + 2)
 for col, name in zip(pc, PRESETS):
     col.button(name, on_click=load_preset, args=(name,), width="stretch")
+
+st.markdown("##### 2 · Adjust the booking and predict")
 
 with st.form("booking_form", border=True):
     inputs = {}
@@ -213,6 +206,7 @@ x = row.iloc[0]
 proba = ex.predict_proba(ctx, row)
 p = float(proba[1])
 cancel = p >= THRESHOLD
+seed = int(st.session_state.get("lime_seed", 42))   # widget lives in the LIME tab
 lime = run_lime(tuple(booking.items()), seed)
 shp = ex.explain_shap(ctx, row)
 agree = ex.agreement(ctx, lime["coef"], shp["values"])
@@ -328,7 +322,13 @@ with t_lime:
                f"(so weighted R² = plain R²). Predictions are in {SCALE}. Seed: {lime['seed']}.")
     st.pyplot(lime_chart(lime["coef"], x), clear_figure=True)
     st.caption("Numeric details: change per +1 standard deviation. Categories: effect of having this category. "
-               ":red[Red] raises the risk, :blue[blue] lowers it. Change the seed in the sidebar to test stability.")
+               ":red[Red] raises the risk, :blue[blue] lowers it.")
+    with st.expander("Test LIME's stability"):
+        st.number_input("LIME random seed", min_value=0, max_value=10_000, value=42, step=1, key="lime_seed",
+                        help="LIME uses random samples. Change the seed and see whether the chart above changes.")
+        st.caption(f"LIME zone radius: {float(cfg['lime_radius']):g} SD · {int(cfg['lime_n_samples']):,} samples · "
+                   f"category switch rate {float(cfg['lime_p_switch']):g} · "
+                   f"SHAP background: {len(cfg['shap_background'])} training bookings")
 
 with t_cmp:
     c = st.columns(3)

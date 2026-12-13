@@ -77,7 +77,7 @@ you can search for it:
 | `# labels and help` | Friendly names and help text for each input, and how the inputs are grouped into tabs |
 | `# example bookings` | The three example buttons (typical, likely to cancel, likely to stay) |
 | `validate()` | Checks the form before predicting (rules in `explain.validate()`). Errors stop the prediction; warnings only inform. |
-| `# sidebar` | Model scores and the LIME seed setting |
+| `# header + about` | Title and the "About the model" popover with the model scores (no sidebar) |
 | `# header + input` | The booking form and the **Predict** button |
 | `# compute` | Where the app calls `explain.py`: prediction, LIME, SHAP, the comparison and the LIME/model conflict check |
 | `# result card` | The headline result and the main reasons |
