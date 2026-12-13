@@ -9,7 +9,8 @@ Dataset: Hotel Booking Demand (Kaggle, 119,390 raw rows, 87,223 after cleaning).
 ```
 app.py                 Streamlit app (loads saved artifacts, never retrains)
 explain.py             LIME (zone-based) and SHAP (TreeSHAP) functions and the booking input checks used by the app
-tests/                 test_explain.py: automated checks of the saved results, explain.py and the input checks
+tests/test_explain.py  model metrics, input checks and explanation tests
+test_explanations.py   zone, threshold, form and explanation checks
 artifacts/             model_pipeline.joblib, baseline_logreg.joblib, metadata.json, explainer_config.joblib
 experiments/           CSV records: tuning searches, model comparison, test metrics, explanation evaluation, LIME stability
 notebooks/             01_step1_model_development.ipynb (EDA, models, tuning, evaluation, explanations, saves artifacts)
@@ -61,7 +62,7 @@ best place to understand *how* an explanation is calculated.
 | `model_output()` / `predict_proba()` | Asks the model for its score (log-odds) and for the cancel / stay probabilities. |
 | `sample_zone()` | Creates fake bookings close to the real one, which is the first step of LIME. |
 | `validate()` | Checks a booking typed into the app. Impossible bookings (no guests, 31 April, 5 weekend nights with no week nights, more days on the waiting list than days booked ahead) are rejected; unusual ones get a warning. |
-| `is_valid()` | Throws away impossible fake bookings, such as zero guests or 31 February. |
+| `violations()` | The form and simulator share the same checks for dates, guests, waiting time and continuous stays. |
 | `explain_lime()` | The full LIME method: sample nearby bookings, ask the model about each, fit a straight-line model, and report how well it fits (local R²). |
 | `explain_shap()` | The SHAP method: how much each detail pushed the score up or down from the average booking. It also checks that the pieces add back up to the model's score. |
 | `top_k()` / `agreement()` | Compares the two methods: do they pick the same top 3 details, and do they push in the same direction? |
@@ -78,20 +79,20 @@ you can search for it:
 | `# example bookings` | The three example buttons (typical, likely to cancel, likely to stay) |
 | `validate()` | Checks the form before predicting (rules in `explain.validate()`). Errors stop the prediction; warnings only inform. |
 | `# header + about` | Title and the "About the model" popover with the model scores (no sidebar) |
-| `# header + input` | The booking form and the **Predict** button |
+| `# step 1: input` | The booking form and the **Predict** button |
 | `# compute` | Where the app calls `explain.py`: prediction, LIME, SHAP, the comparison and the LIME/model conflict check |
 | `# result card` | The headline result and the main reasons |
 | `# detail tabs` | The Summary, SHAP, LIME and Compare methods tabs |
 
 ### Quick lookup
 
-- **The decision threshold** (when a booking counts as "cancel"): picked in notebook section 8, saved in
+- **The decision threshold** (when a booking counts as "cancel"): fixed at 50% in notebook section 8, saved in
   `artifacts/metadata.json`, used in `app.py` under `# compute`.
-- **The LIME settings** (zone radius, number of samples): tested in notebook section 14, saved in
+- **The LIME settings** (zone radius, number of samples): described in notebook sections 13–14, saved in
   `artifacts/explainer_config.joblib`, read in `explain_lime()`.
 - **Experiment results as tables:** `experiments/`. For example, `final_test_metrics.csv` holds the test scores
   and `explanation_evaluation.csv` holds the LIME vs. SHAP results on 50 test bookings.
-- **Plots used in the report:** `reports/figures/`.
+- **Notebook figures:** `reports/figures/`.
 
 ## Before you start
 
@@ -149,14 +150,14 @@ Next time you only need steps 3 and 5.
 With the virtual environment active:
 
 ```
-pip install pytest
+python -m pip install pytest==9.2.0
 python -m pytest -q
 ```
 
 The tests check that the saved results agree with each other (metadata, experiment tables, chosen LIME settings),
 that SHAP values add up to the model output, that LIME is reproducible for a fixed seed, and that the input checks
-reject impossible bookings. Two further tests recompute the test-set scores and the LIME/SHAP comparison from
-scratch; they need `data/processed/test.csv`, which the notebook writes (Section 19), and are skipped without it.
+reject impossible bookings. Three further tests cover test-set scores, the LIME/SHAP comparison and the warning shown in the form.
+They need `data/processed/test.csv`, which the notebook writes (Section 19), and are skipped without it.
 You can also point to the file with the `HOTEL_TEST_CSV` environment variable.
 
 ## Re-run the notebook (optional)
@@ -165,7 +166,7 @@ Run `notebooks/01_step1_model_development.ipynb` only if you want to reproduce t
 model training and tuning, test results, figures and the explanation evaluation. Running it retrains every
 model, which takes a while, and overwrites the saved results.
 
-You need the dataset first. Download `hotel_bookings.csv` from Kaggle ("Hotel Booking Demand"). The file is
+You need the dataset first. Download [hotel_bookings.csv from Kaggle](https://www.kaggle.com/datasets/jessemostipak/hotel-booking-demand). The file is
 not in this repository.
 
 **Option A: Google Colab (easiest)**
@@ -181,14 +182,15 @@ not in this repository.
    (they are not in `requirements.txt` because the app doesn't use them):
 
    ```
-   pip install xgboost jupyter
+   pip install xgboost==3.4.1 jupyter
    ```
 
 2. Put `hotel_bookings.csv` inside the `notebooks/` folder, next to the notebook.
 3. Start Jupyter with `jupyter notebook`, open the notebook and run all cells.
 4. The notebook saves its results relative to its own folder, so they appear in `notebooks/artifacts/`,
    `notebooks/experiments/` and `notebooks/reports/`. Copy those three folders over the ones in the project
-   folder if you want the app to use the new model.
+   folder if you want the app to use the new model. For the full tests, also copy the generated
+   `notebooks/data/processed/` folder to `data/processed/` at the project root.
 
 If you retrain with different library versions, update `requirements.txt` to match, otherwise the app may not be
 able to load the new model.
@@ -200,34 +202,78 @@ able to load the new model.
 4. Click **Deploy**. Streamlit gives the app its own web address.
 
 ## Model and results
-Models: logistic regression (interpretable baseline), random forest, XGBoost, LightGBM; tuned with randomized search,
-3-fold stratified CV (ROC-AUC). Selected: LightGBM.
 
-| Model | Test ROC-AUC | Test PR-AUC | Test F1 |
-|---|---|---|---|
-| Logistic regression | 0.834 | 0.668 | 0.624 |
-| Random forest | 0.891 | 0.767 | 0.698 |
-| XGBoost | 0.896 | 0.776 | 0.703 |
-| **LightGBM** | **0.897** | **0.776** | **0.704** |
+We tried 12 parameter settings per model with three stratified folds on the training set.
+We kept each observed category as a separate value. LightGBM had the best mean cross-validation
+ROC-AUC (0.8904), so it was selected before test evaluation. Each classifier predicts cancellation
+at or above 50%. The decision uses the unrounded probability.
+
+| Model | Test ROC-AUC | Average precision | F1 | Accuracy |
+|---|---:|---:|---:|---:|
+| Logistic regression | 0.8351 | 0.6713 | 0.5479 | 79.19% |
+| Random forest | 0.8920 | 0.7690 | 0.6735 | 83.56% |
+| XGBoost | 0.8967 | 0.7749 | 0.6751 | 83.55% |
+| **LightGBM** | **0.8988** | **0.7783** | **0.6823** | **83.80%** |
+
+The CSV column `pr_auc` stores average precision. At the 50% cutoff LightGBM detected
+3,034 of 4,801 cancellations and flagged 1,059 stays incorrectly. Logistic regression detected
+2,200 cancellations and flagged 1,030 stays incorrectly. The gain of 834 detected cancellations
+for 29 more false alarms supports the more complex model for this use case. Logistic regression
+remains easier to inspect directly.
 
 ## Explanations
-- Both methods explain the **log-odds** of cancellation; probability = 1 / (1 + e^-log-odds).
-- **LIME:** 5,000 uniform samples within **1.0 standard deviation** of the booking (whole numbers stay whole,
-  impossible bookings are removed); each categorical detail switches to another category with probability 0.3.
-  A linear model is fitted by least squares and its local R² reported (all samples equally weighted). The radius
-  and switch rate were chosen in notebook Section 14 on 20 separate test bookings: keep settings with mean R² > 0.7,
-  then pick the most stable across 5 seeds.
-- **SHAP:** `TreeExplainer` with 100 training bookings as background; baseline + SHAP values reconstruct the output.
-- On 50 held-out test bookings: mean LIME local R² 0.683 (0.682 on the first 30), mean top-3 agreement 0.227
-  (0.244 on the first 30), directional agreement 1.0 where comparable, SHAP reconstruction error about 1e-8.
-- In 4 of the first 30 bookings (6 of 50) LIME's local prediction falls on the other side of the decision threshold
-  (33%) from the model's. The app shows a warning when this happens, and also when LIME's R² is below 0.7.
-  LIME and SHAP often rank different features first because they answer different questions
-  (local sensitivity vs. contribution relative to the baseline).
+
+Both explanations use the model’s cancellation log-odds. The app converts the output to
+probabilities for users. The local surrogate never decides the class.
+
+- **LIME** uses the [Chapter 19](https://sajjadhaider.iba.edu.pk/ml/IML%20Ch19%20-%20Explainable%20Machine%20Learning.html)
+  worked example’s fixed radius of one training standard deviation. It fits a linear regression
+  on 5,000 equally weighted samples. Numeric draws are uniform within feasible bounds.
+  Integer fields stay integral. Fixed fields have no estimated coefficient. The app warns
+  when local R² is below 0.70 or undefined.
+- **TreeSHAP** uses 100 training bookings as background, following the method in
+  [Chapter 20](https://sajjadhaider.iba.edu.pk/ml/IML_Ch20_-_SHAP_and_Counterfactual_Explanations.html).
+  The baseline plus all feature contributions reconstructs the log-odds.
+
+### Hotel-specific choices
+
+For each simulated booking we select one categorical field uniformly and draw uniformly from
+its observed values. It may stay the same. Limiting each draw to one such field keeps changes
+local. This is a project choice for unordered categories. Uniform sampling can give rare options
+more weight than they have in the data. Numerical checks cover dates, guest counts, night counts
+and waiting times. We also prevent new combinations of hotel and room type or sales segment and
+channel that were absent from training. If the original booking contains an unfamiliar pairing,
+the app warns the user and that pairing may stay unchanged.
+
+### Test results
+
+The required 30 are the first 30 of 50 randomly selected test bookings. The notebook reports both groups.
+
+| Sample | Mean local R² | Below 0.70 | Mean top-three overlap | Mean absolute SHAP error in log-odds |
+|---|---:|---:|---:|---:|
+| Required 30 | 0.8305 | 3 | 22.22% | 2.91 × 10⁻⁸ |
+| All 50 | 0.8267 | 5 | 20.00% | 2.73 × 10⁻⁸ |
+
+For the required 30, the signs agreed in 15 of the 16 cases with shared categorical features.
+The other 14 had no comparable categorical feature in both top-three lists. A numeric LIME
+coefficient describes a local slope. A SHAP value describes a contribution relative to a baseline.
+The two rankings can differ even when the local fit is good. In three of the first 30 cases
+(test rows 2202, 13783 and 7772), the two estimates were on opposite sides of 50%. The app
+warns about this independently of the local fit and always takes its class from LightGBM.
+
+### What changed from the preceding model
+
+The [previous version](https://github.com/MUSSAFARA-RIAZ/hotel-cancellation-explainer/tree/df784aaccac50b004cfb1f766d99ca8a5fa0bcd5)
+grouped rare categories and used a 33.04% cutoff for LightGBM. Its F1 was 0.7041.
+At the fixed 50% cutoff used for the current comparison, the new model produces fewer false
+alarms (1,059 versus 2,018) but also catches fewer cancellations (3,034 versus 3,705).
+The new notebook fixes the LIME settings independently of the held-out test set.
 
 ## Limitations
 Explanations describe the model, not causes. LIME is random and approximate. SHAP depends on the background data.
-The data covers two Portuguese hotels (2015-2017).
+The data covers two Portuguese hotels (2015-2017). Training and test indices are disjoint.
+After feature selection, 717 of the 17,445 test records match a training record on all 23 inputs.
+Different bookings may share those inputs. The scores describe the original random split.
 
 ## Team contributions
 
@@ -248,4 +294,3 @@ together, so that each of us understands the whole pipeline and not just one par
   a non-technical user.
 - **Review:** each of us checked the other's code and results before they were added, and we wrote this report
   together.
-

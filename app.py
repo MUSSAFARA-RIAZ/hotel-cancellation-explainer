@@ -45,7 +45,7 @@ HELP = {
     "adr": "Average daily rate.",
     "market_segment": "TA = travel agent, TO = tour operator.",
     "customer_type": "Transient = individual booking; Group / Contract = part of a larger deal.",
-    "days_in_waiting_list": "Days before the booking was confirmed.",
+    "days_in_waiting_list": "Time on the waiting list counts towards the days booked ahead.",
     "country": "ISO code, e.g. PRT = Portugal, GBR = United Kingdom. Type to search.",
     "total_of_special_requests": "e.g. high floor, extra bed, late check-in.",
     "previous_cancellations": "Earlier bookings by this guest that were cancelled.",
@@ -63,7 +63,7 @@ SECTIONS = {
 assert sorted(sum(SECTIONS.values(), [])) == sorted(FEATURES), "the form must cover every feature"
 
 # example bookings
-TYPICAL = {c: (cfg["cat_freq"][c].idxmax() if c in CAT
+TYPICAL = {c: (cfg["modes"][c] if c in CAT
                else int(meta["numeric_ranges"][c]["median"]) if c in INTS
                else float(meta["numeric_ranges"][c]["median"])) for c in FEATURES}
 PRESETS = {
@@ -120,13 +120,17 @@ def show(f, x):
     return f"{LABEL[f]}: {v}"
 
 
-def fidelity(r2):
-    """Describe LIME's local R2 in words: excellent, good, moderate or poor."""
-    return "excellent" if r2 > 0.9 else "good" if r2 > 0.7 else "moderate" if r2 > 0.5 else "poor"
-
-
 def pct(v):
-    return "<1%" if v < 0.005 else ">99%" if v > 0.995 else f"{v:.0%}"
+    # Increase precision if rounding could make opposite decisions look identical.
+    if 0 < v < 0.00005:
+        return "<0.01%"
+    if 0.99995 < v < 1:
+        return ">99.99%"
+    for digits in range(2, 16):
+        shown = f"{v:.{digits}%}"
+        if v == THRESHOLD or shown != f"{THRESHOLD:.{digits}%}":
+            return shown
+    return f"{v:.16%}"
 
 
 def low(f, x):
@@ -138,6 +142,17 @@ def low(f, x):
 def driver_list(values, x, sign, n=3):
     s = values[values * sign > 0]
     return list(s.abs().sort_values(ascending=False).index[:n])
+
+
+def fidelity_label(value):
+    if pd.isna(value):
+        return "N/A"
+    for digits in range(3, 16):
+        displayed = f"{value:.{digits}f}"
+        rounded = float(displayed)
+        if ex.fidelity_band(rounded) == ex.fidelity_band(value) and (rounded < .7) == (value < .7):
+            return displayed
+    return str(value)
 
 
 def lime_chart(coef, x):
@@ -189,6 +204,7 @@ if submitted:
     errors, warns = validate(inputs)
     if errors:
         st.session_state.pop("saved_booking", None)
+        st.session_state.pop("saved_warns", None)
         for e in errors:
             st.error(e)
     else:
@@ -196,7 +212,8 @@ if submitted:
         st.session_state["saved_warns"] = warns
 
 if "saved_booking" not in st.session_state:
-    st.info("Fill in the booking above and press **Predict**, or click one of the examples.")
+    if not submitted:
+        st.info("Fill in the booking above and press **Predict**, or click one of the examples.")
     st.stop()
 
 # compute
@@ -211,10 +228,9 @@ lime = run_lime(tuple(booking.items()), seed)
 shp = ex.explain_shap(ctx, row)
 agree = ex.agreement(ctx, lime["coef"], shp["values"])
 conflict = ex.class_conflict(ctx, lime, p)
-conflict_msg = (f"LIME's simple model gives this booking a {pct(ex.lime_proba(ctx, lime))} chance of cancellation, "
-                f"which is on the other side of the {THRESHOLD:.0%} threshold from the model's {pct(p)}. "
-                f"LIME would classify it as **{'not cancelled' if cancel else 'cancelled'}**, so its explanation does "
-                "not match the model's decision here. The prediction above comes from the model; rely on SHAP for the reasons.")
+conflict_msg = (f"LightGBM gives {pct(p)} and LIME gives {pct(ex.lime_proba(ctx, lime))} for cancellation. "
+                f"They fall on different sides of the {THRESHOLD:.0%} cutoff. "
+                "The displayed class comes from LightGBM. Use the SHAP tab to inspect its score.")
 ups, downs = driver_list(shp["values"], x, +1), driver_list(shp["values"], x, -1)
 
 st.divider()
@@ -225,14 +241,14 @@ for w in st.session_state.get("saved_warns", []):
 with st.container(border=True):
     left, right = st.columns([1, 1.4], gap="large")
     with left:
-        st.markdown("#### Result")
-        st.markdown(f"### {'Likely to cancel' if cancel else 'Likely to stay'}")
-        k1, k2 = st.columns(2)
-        k1.metric("Chance of cancellation", pct(p))
-        k2.metric("Chance of staying", pct(1 - p))
+        st.markdown("#### Last submitted booking")
+        st.markdown("### Predicted class: " + ("Cancelled" if cancel else "Not cancelled"))
+        st.metric("Chance of cancellation", pct(p))
+        st.metric("Chance of staying", pct(float(proba[0])))
         st.progress(p)
-        st.caption(f"Predicted *cancel* when the chance is {THRESHOLD:.0%} or more "
-                   "(threshold chosen on training data for the best F1).")
+        st.caption(f"The model predicts cancellation at {THRESHOLD:.0%} or higher. "
+                   f"The unrounded estimate is {'at or above' if cancel else 'below'} that cutoff. "
+                   "Press Predict again after edits.")
     with right:
         st.markdown("#### Main reasons (SHAP)")
         r1, r2 = st.columns(2)
@@ -262,14 +278,13 @@ with t_sum:
     st.markdown("**Why, according to SHAP:** compared with a typical booking, the risk went **up** mainly because of "
                 f"{', '.join(low(f, x) for f in ups) or 'nothing notable'}, and went **down** mainly because of "
                 f"{', '.join(low(f, x) for f in downs) or 'nothing notable'}.")
-    st.markdown("**Second opinion from LIME:** after trying small changes to this booking, LIME finds these details "
-                f"matter most nearby: {', '.join(LABEL[f].lower() for f in ex.top_k(lime['coef']))}. "
+    st.markdown("**Local approximation from LIME:** the largest coefficients among similar bookings are for "
+                f"{', '.join(LABEL[f].lower() for f in ex.top_k(lime['coef']))}. "
                 f"The two methods share **{agree['n_shared']} of their top 3** details.")
-    if lime["r2"] < 0.7:
-        st.error(f"LIME's local R² is {lime['r2']:.2f} (below 0.7), so its second opinion should not be trusted "
-                 "for this booking.")
+    if pd.isna(lime["r2"]) or lime["r2"] < .7:
+        st.warning("LIME’s local fit is below 0.70 or undefined. Treat its ranking with caution.")
     if conflict:
-        st.error(conflict_msg)
+        st.warning(conflict_msg)
     if agree["n_shared"] < 2:
         st.warning("The two methods disagree on the most important details for this booking, so read the ranking "
                    "with care. They answer different questions: SHAP compares this booking with an average one, "
@@ -294,40 +309,46 @@ with t_shap:
     e = shp["explanation"]
     named = shap.Explanation(values=e.values, base_values=e.base_values, data=e.data,
                              feature_names=[LABEL[f] for f in FEATURES])
-    plt.figure()
+    fig = plt.figure()
     shap.plots.waterfall(named, max_display=10, show=False)
-    st.pyplot(plt.gcf(), clear_figure=True)
+    st.pyplot(fig, clear_figure=True)
+    plt.close(fig)
     st.caption("Read from the bottom (baseline) to the top (this booking). :red[Red] raises the risk, :blue[blue] lowers it.")
 
 with t_lime:
-    st.caption(scale_note)
+    st.caption("LIME fits a local line to the model’s cancellation log-odds. A numeric bar shows "
+               "the direction of an increase near this booking, not the contribution of the current value.")
     l = st.columns(4)
-    l[0].metric("Local fidelity (R²)", f"{lime['r2']:.3f}", help="How well the simple model imitates the real one "
+    l[0].metric("Local fidelity (R²)", fidelity_label(lime["r2"]), help="How well the simple model imitates the real one "
                 "near this booking. 1 = perfect.", border=True)
     l[1].metric("Black-box prediction", f"{lime['black_box_pred']:.3f}", border=True)
     l[2].metric("Surrogate prediction", f"{lime['local_pred']:.3f}", border=True)
     l[3].metric("Gap", f"{abs(lime['black_box_pred'] - lime['local_pred']):.3f}", border=True)
-    st.markdown(f"Local fidelity: **{fidelity(lime['r2'])}** (bands: excellent > 0.9, good > 0.7, "
-                "moderate > 0.5, poor ≤ 0.5).")
-    if lime["r2"] < 0.7:
-        st.error("Local R² is below 0.7, so this LIME explanation should not be trusted "
-                 "here. Rely on SHAP for this booking.")
+    fid = ex.fidelity_band(lime["r2"])
+    st.caption(f"Local fit is **{fid}** (excellent > 0.90, good > 0.70, moderate > 0.50, poor ≤ 0.50). "
+               f"Each of the {lime['n_samples']:,} valid samples has equal weight. "
+               f"Numbers vary by up to {lime['radius']:g} training standard deviation. "
+               "One category is drawn uniformly from its observed options per sample. It may stay the same. "
+               f"Predictions are in {SCALE}. Seed: {lime['seed']}.")
+    if pd.isna(lime["r2"]) or lime["r2"] < .7:
+        st.warning("Do not rely on the local ranking. The fit falls below 0.70 or is undefined.")
+    st.caption(f"At this booking {meta['final_model']} estimates {pct(p)} cancellation and the local line estimates "
+               f"{pct(ex.sigmoid(lime['local_pred']))}. R² measures fit across nearby bookings.")
     if conflict:
-        st.error(conflict_msg)
+        st.warning(conflict_msg)
     if lime["fixed"]:
-        st.info("These details cannot change inside the LIME zone for this booking, so LIME gives them no weight: "
-                + ", ".join(LABEL[f] for f in lime["fixed"]) + ".")
-    st.caption(f" R² is computed on {lime['n_samples']:,} samples within "
-               f"r = {lime['radius']:g} standard deviation(s) of this booking (impossible bookings removed), all equally weighted "
-               f"(so weighted R² = plain R²). Predictions are in {SCALE}. Seed: {lime['seed']}.")
-    st.pyplot(lime_chart(lime["coef"], x), clear_figure=True)
-    st.caption("Numeric details: change per +1 standard deviation. Categories: effect of having this category. "
-               ":red[Red] raises the risk, :blue[blue] lowers it.")
+        st.caption("Held fixed in this sample, so LIME cannot estimate their effects here: "
+                   + ", ".join(LABEL[f] for f in lime["fixed"]) + ".")
+    fig = lime_chart(lime["coef"], x)
+    st.pyplot(fig, clear_figure=True)
+    plt.close(fig)
+    st.caption("Numeric bars show the slope per standard deviation. Category bars compare a match with a change. "
+               ":red[Red] means a positive coefficient, :blue[blue] a negative one.")
+
     with st.expander("Test LIME's stability"):
         st.number_input("LIME random seed", min_value=0, max_value=10_000, value=42, step=1, key="lime_seed",
                         help="LIME uses random samples. Change the seed and see whether the chart above changes.")
         st.caption(f"LIME zone radius: {float(cfg['lime_radius']):g} SD · {int(cfg['lime_n_samples']):,} samples · "
-                   f"category switch rate {float(cfg['lime_p_switch']):g} · "
                    f"SHAP background: {len(cfg['shap_background'])} training bookings")
 
 with t_cmp:
@@ -335,7 +356,7 @@ with t_cmp:
     c[0].metric("Top-3 agreement", f"{agree['n_shared']}/3", help="Details that appear in both top-3 lists.", border=True)
     c[1].metric("Directional agreement", "N/A" if agree["directional"] is None else f"{agree['directional']:.0%}",
                 help="For shared categorical details: do both methods push in the same direction?", border=True)
-    c[2].metric("LIME fidelity (R²)", f"{lime['r2']:.2f}", border=True)
+    c[2].metric("LIME fidelity (R²)", fidelity_label(lime["r2"]), border=True)
     if agree["directional"] is None:
         st.caption("Directional agreement is N/A because no categorical detail is in both top-3 lists. For numeric "
                    "details a LIME coefficient is a slope while a SHAP value is a contribution, so signs are not comparable.")
@@ -344,8 +365,9 @@ with t_cmp:
                          "SHAP": [LABEL[f] + (" *" if f in lt else "") for f in stp]}, index=["#1", "#2", "#3"])
     st.markdown("**Top 3 by importance** (* = in both lists)")
     st.table(rank)
-    feats = list(dict.fromkeys(ex.top_k(lime["coef"], 5) + ex.top_k(shp["values"], 5)))
+    feats = FEATURES
     with st.expander("All values side by side"):
+        st.caption("A blank LIME value means that field did not vary in this sample.")
         st.dataframe(pd.DataFrame({"Detail": [LABEL[f] for f in feats],
                                    "Value": [show(f, x).split(": ", 1)[1] for f in feats],
                                    "LIME coefficient": lime["coef"][feats].round(3).values,

@@ -36,7 +36,7 @@ def typical(ctx):
     """Same 'Typical booking' as the app: most common category, median number."""
     meta, cfg = ctx["meta"], ctx["cfg"]
     ints = set(cfg["int_features"])
-    return {c: (cfg["cat_freq"][c].idxmax() if c in meta["categorical_features"]
+    return {c: (cfg["modes"][c] if c in meta["categorical_features"]
                 else int(meta["numeric_ranges"][c]["median"]) if c in ints
                 else float(meta["numeric_ranges"][c]["median"])) for c in meta["features"]}
 
@@ -58,22 +58,20 @@ def test_selected_model_has_best_cv_score(ctx):
     assert cv.loc[ctx["meta"]["final_model"], "cv_roc_auc"] == pytest.approx(ctx["meta"]["cv_roc_auc"])
 
 
-def test_saved_lime_settings_follow_selection_rule(ctx):
-    """Notebook Section 14: keep mean R2 > 0.7, then most stable rows, then highest mean R2."""
-    grid = pd.read_csv(EXP / "lime_settings_check.csv")
-    best = grid[grid.mean_R2 > 0.7].sort_values(["stable_rows", "mean_R2"], ascending=False).iloc[0]
+def test_saved_lime_settings_match_notebook(ctx):
     cfg = ctx["cfg"]
-    assert float(cfg["lime_radius"]) == best.r
-    assert float(cfg["lime_p_switch"]) == best.p_switch
+    assert float(cfg["lime_radius"]) == 1.0
     assert int(cfg["lime_n_samples"]) == 5000
+    assert len(cfg["shap_background"]) == 100
 
 
 def test_explanation_summary_matches_evaluation_rows():
     ev = pd.read_csv(EXP / "explanation_evaluation.csv")
     summary = pd.read_csv(EXP / "explanation_summary.csv", index_col=[0, 1])
     for label, rows in [("50 observations", ev), ("first 30 observations", ev.head(30))]:
-        for col in ["lime_r2", "lime_gap", "top3_agreement"]:
-            assert summary.loc[(label, col), "mean"] == pytest.approx(rows[col].mean()), f"{label} {col}"
+        for col in ["lime_r2", "lime_gap", "shap_abs_error", "top3_agreement", "directional_agreement"]:
+            for stat in ("mean", "median", "min", "max"):
+                assert summary.loc[(label, col), stat] == pytest.approx(rows[col].agg(stat), abs=1e-13)
     assert len(ev) == 50
 
 
@@ -91,7 +89,7 @@ def test_lime_is_reproducible_with_same_seed(ctx, typical):
     assert a["r2"] == b["r2"]
     assert 0.0 <= a["r2"] <= 1.0
     assert a["radius"] == float(ctx["cfg"]["lime_radius"])
-    assert all(a["coef"][f] == 0 for f in a["fixed"])
+    assert a["coef"][a["fixed"]].isna().all()
 
 
 def test_lime_and_shap_explain_the_same_output(ctx, typical):
@@ -127,6 +125,8 @@ def test_typical_booking_is_valid(ctx, typical):
     {"arrival_date_month": "April", "arrival_date_day_of_month": 31},
     {"stays_in_weekend_nights": 5, "stays_in_week_nights": 0},           # 5 weekend nights need week nights
     {"stays_in_weekend_nights": 3, "stays_in_week_nights": 4},
+    {"stays_in_weekend_nights": 0, "stays_in_week_nights": 6},
+    {"stays_in_weekend_nights": 1, "stays_in_week_nights": 6},
     {"lead_time": 2, "days_in_waiting_list": 10},                        # waited longer than booked ahead
 ])
 def test_impossible_bookings_are_rejected(ctx, typical, changes):
@@ -137,6 +137,7 @@ def test_impossible_bookings_are_rejected(ctx, typical, changes):
     {"stays_in_weekend_nights": 2, "stays_in_week_nights": 0},           # a weekend break
     {"stays_in_weekend_nights": 4, "stays_in_week_nights": 5},           # two weekends and the week between
     {"stays_in_weekend_nights": 6, "stays_in_week_nights": 10},
+    {"stays_in_weekend_nights": 0, "stays_in_week_nights": 5},
     {"lead_time": 10, "days_in_waiting_list": 10},
     {"arrival_date_month": "February", "arrival_date_day_of_month": 29},
 ])
@@ -186,4 +187,30 @@ def test_explanation_evaluation_reproduces(ctx, test_data):
         assert ", ".join(ex.top_k(lime["coef"])) == r.lime_top3
         assert ", ".join(ex.top_k(shap_res["values"])) == r.shap_top3
         conflicts += ex.class_conflict(ctx, lime, p)
-    assert conflicts == 4      # the cases the app now warns about
+    assert conflicts == 3      # the cases the app now warns about
+
+
+@needs_data
+def test_conflict_warning_and_seed_in_form(ctx, test_data):
+    """A good local fit can still put LIME on the opposite side of 50%."""
+    from streamlit.testing.v1 import AppTest
+
+    X, _ = test_data
+    booking = X.iloc[2202]
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    for name, value in booking.items():
+        key = "in_" + name
+        if name in ctx["meta"]["categorical_features"] or name == "is_repeated_guest":
+            app.selectbox(key=key).set_value(value)
+        else:
+            app.number_input(key=key).set_value(value)
+    next(b for b in app.button if b.label == "Predict").click().run()
+    assert not app.exception and not app.error
+    assert any("65.04%" in w.value and "17.78%" in w.value for w in app.warning)
+    assert any("Predicted class: Cancelled" in item.value for item in app.markdown)
+    before = {m.label: m.value for m in app.metric}
+    app.number_input(key="lime_seed").set_value(7).run()
+    assert not app.exception and not app.error
+    after = {m.label: m.value for m in app.metric}
+    assert before["Chance of cancellation"] == after["Chance of cancellation"] == "65.04%"
+    assert before["Surrogate prediction"] != after["Surrogate prediction"]
