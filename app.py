@@ -2,6 +2,9 @@
 
 The app only LOADS the saved model and explainer artifacts (artifacts/). It never trains.
 """
+from hashlib import sha256
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import pandas as pd
 import shap
@@ -14,12 +17,23 @@ st.set_page_config(page_title="Booking Cancellation Explainer", layout="wide")
 UP, DOWN = "#FF0051", "#008BFB"   # same red / blue as SHAP's own plots, used everywhere
 
 
-@st.cache_resource(show_spinner="Loading the saved model...")
-def get_ctx():
+def inference_version(root):
+    """A code-only rerun can otherwise reuse a model from a previous deployment."""
+    version = sha256()
+    for name in ("explain.py", "artifacts/metadata.json", "artifacts/model_pipeline.joblib",
+                 "artifacts/explainer_config.joblib"):
+        version.update((root / name).read_bytes())
+    return version.hexdigest()
+
+
+@st.cache_resource(show_spinner="Loading the saved model...", max_entries=1)
+def get_ctx(version):
+    # Streamlit includes this argument in the cache key.
     return ex.load_context()
 
 
-ctx = get_ctx()
+VERSION = inference_version(Path(__file__).resolve().parent)
+ctx = get_ctx(VERSION)
 meta, cfg = ctx["meta"], ctx["cfg"]
 FEATURES, CAT = meta["features"], meta["categorical_features"]
 SCALE, THRESHOLD = cfg["scale"], meta["threshold"]
@@ -106,8 +120,8 @@ def widget(c):
                                  format="%.2f", help=hlp, key=key))
 
 
-@st.cache_data(show_spinner="Running LIME...")
-def run_lime(items, seed):
+@st.cache_data(show_spinner="Running LIME...", max_entries=128)
+def run_lime(items, seed, version):
     return ex.explain_lime(ctx, ex.to_frame(ctx, dict(items)).iloc[0], seed=seed)
 
 
@@ -224,7 +238,7 @@ proba = ex.predict_proba(ctx, row)
 p = float(proba[1])
 cancel = p >= THRESHOLD
 seed = int(st.session_state.get("lime_seed", 42))   # widget lives in the LIME tab
-lime = run_lime(tuple(booking.items()), seed)
+lime = run_lime(tuple(booking.items()), seed, VERSION)
 shp = ex.explain_shap(ctx, row)
 agree = ex.agreement(ctx, lime["coef"], shp["values"])
 conflict = ex.class_conflict(ctx, lime, p)
