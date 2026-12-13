@@ -61,8 +61,6 @@ SECTIONS = {
     "Guest history": ["is_repeated_guest", "previous_cancellations", "previous_bookings_not_canceled"],
 }
 assert sorted(sum(SECTIONS.values(), [])) == sorted(FEATURES), "the form must cover every feature"
-DAYS_IN_MONTH = {"January": 31, "February": 29, "March": 31, "April": 30, "May": 31, "June": 30,
-                 "July": 31, "August": 31, "September": 30, "October": 31, "November": 30, "December": 31}
 
 # example bookings
 TYPICAL = {c: (cfg["cat_freq"][c].idxmax() if c in CAT
@@ -83,19 +81,8 @@ for c in FEATURES:                                   # widgets read their values
 
 
 def validate(b):
-    """Return (errors, warnings). Errors block the prediction."""
-    errors, warns = [], []
-    if b["adults"] + b["children"] + b["babies"] < 1:
-        errors.append("Add at least one guest (adults, children or babies).")
-    if b["arrival_date_day_of_month"] > DAYS_IN_MONTH[b["arrival_date_month"]]:
-        errors.append(f"{b['arrival_date_month']} has only {DAYS_IN_MONTH[b['arrival_date_month']]} days.")
-    if b["stays_in_weekend_nights"] + b["stays_in_week_nights"] == 0:
-        warns.append("The stay has 0 nights. This is rare in the training data, so the prediction is less reliable.")
-    if b["babies"] > b["adults"]:
-        warns.append("More babies than adults is unusual.")
-    if b["is_repeated_guest"] == 0 and b["previous_bookings_not_canceled"] > 0:
-        warns.append("Past bookings are listed, but the guest is marked as new. The model treats this as an unusual combination.")
-    return errors, warns
+    """Return (errors, warnings). Errors block the prediction. The rules live in explain.validate()."""
+    return ex.validate(ctx, b)
 
 
 def load_preset(name):
@@ -229,6 +216,11 @@ cancel = p >= THRESHOLD
 lime = run_lime(tuple(booking.items()), seed)
 shp = ex.explain_shap(ctx, row)
 agree = ex.agreement(ctx, lime["coef"], shp["values"])
+conflict = ex.class_conflict(ctx, lime, p)
+conflict_msg = (f"LIME's simple model gives this booking a {pct(ex.lime_proba(ctx, lime))} chance of cancellation, "
+                f"which is on the other side of the {THRESHOLD:.0%} threshold from the model's {pct(p)}. "
+                f"LIME would classify it as **{'not cancelled' if cancel else 'cancelled'}**, so its explanation does "
+                "not match the model's decision here. The prediction above comes from the model; rely on SHAP for the reasons.")
 ups, downs = driver_list(shp["values"], x, +1), driver_list(shp["values"], x, -1)
 
 st.divider()
@@ -282,6 +274,8 @@ with t_sum:
     if lime["r2"] < 0.7:
         st.error(f"LIME's local R² is {lime['r2']:.2f} (below 0.7), so its second opinion should not be trusted "
                  "for this booking.")
+    if conflict:
+        st.error(conflict_msg)
     if agree["n_shared"] < 2:
         st.warning("The two methods disagree on the most important details for this booking, so read the ranking "
                    "with care. They answer different questions: SHAP compares this booking with an average one, "
@@ -324,6 +318,8 @@ with t_lime:
     if lime["r2"] < 0.7:
         st.error("Local R² is below 0.7, so this LIME explanation should not be trusted "
                  "here. Rely on SHAP for this booking.")
+    if conflict:
+        st.error(conflict_msg)
     if lime["fixed"]:
         st.info("These details cannot change inside the LIME zone for this booking, so LIME gives them no weight: "
                 + ", ".join(LABEL[f] for f in lime["fixed"]) + ".")

@@ -55,8 +55,37 @@ def predict_proba(ctx, df):
     return ctx["pipe"].predict_proba(df[ctx["meta"]["features"]])[0]
 
 
+def validate(ctx, b):
+    """Check one booking (dict) before predicting. Returns (errors, warnings); errors block the prediction.
+    None of the error cases occurs in the cleaned training data."""
+    dim = ctx["cfg"]["days_in_month"]
+    errors, warns = [], []
+    we, wk = b["stays_in_weekend_nights"], b["stays_in_week_nights"]
+    if b["adults"] + b["children"] + b["babies"] < 1:
+        errors.append("Add at least one guest (adults, children or babies).")
+    if b["arrival_date_day_of_month"] > dim[b["arrival_date_month"]]:
+        errors.append(f"{b['arrival_date_month']} has only {dim[b['arrival_date_month']]} days.")
+    # A stay alternates 2 weekend nights (Sat, Sun) with 5 week nights, so it can hold at most
+    # 2 weekend nights per started block of 5 week nights.
+    max_we = 2 * (wk // 5 + 1)
+    if we > max_we:
+        errors.append(f"{we} weekend nights need more week nights in between: with {wk} week night(s) "
+                      f"a stay can include at most {max_we} weekend nights.")
+    if b["days_in_waiting_list"] > b["lead_time"]:
+        errors.append(f"The booking cannot wait {b['days_in_waiting_list']} days on the waiting list if it was "
+                      f"made only {b['lead_time']} days before arrival.")
+    if we + wk == 0:
+        warns.append("The stay has 0 nights. This is rare in the training data, so the prediction is less reliable.")
+    if b["babies"] > b["adults"]:
+        warns.append("More babies than adults is unusual.")
+    if b["is_repeated_guest"] == 0 and b["previous_bookings_not_canceled"] > 0:
+        warns.append("Past bookings are listed, but the guest is marked as new. The model treats this as an unusual combination.")
+    return errors, warns
+
+
 def is_valid(ctx, Z):
-    """Same hard rules the app applies to user input: at least one guest, arrival day exists in the month."""
+    """Rules for LIME's synthetic samples (as in the notebook, where the LIME settings were chosen):
+    at least one guest, arrival day exists in the month."""
     dim = ctx["cfg"]["days_in_month"]
     guests = (Z["adults"] + Z["children"] + Z["babies"]) >= 1
     day_ok = Z["arrival_date_day_of_month"] <= Z["arrival_date_month"].map(dim)
@@ -130,6 +159,18 @@ def explain_shap(ctx, df_row):
     recon = base + float(values.sum())
     return {"values": values, "base": base, "output": output, "recon": recon,
             "abs_error": abs(recon - output), "explanation": sv[0]}
+
+
+def lime_proba(ctx, lime_res):
+    """Probability of cancellation implied by the LIME surrogate's prediction at x."""
+    v = lime_res["local_pred"]
+    return float(v) if ctx["cfg"]["scale"] == "probability" else float(sigmoid(v))
+
+
+def class_conflict(ctx, lime_res, p_model):
+    """True when the LIME surrogate and the model fall on different sides of the decision threshold."""
+    t = ctx["meta"]["threshold"]
+    return (lime_proba(ctx, lime_res) >= t) != (p_model >= t)
 
 
 def top_k(scores, k=TOP_K):

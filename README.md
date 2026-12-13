@@ -8,7 +8,8 @@ Dataset: Hotel Booking Demand (Kaggle, 119,390 raw rows, 87,223 after cleaning).
 ## Repository structure
 ```
 app.py                 Streamlit app (loads saved artifacts, never retrains)
-explain.py             LIME (zone-based) and SHAP (TreeSHAP) functions used by the app
+explain.py             LIME (zone-based) and SHAP (TreeSHAP) functions and the booking input checks used by the app
+tests/                 test_explain.py: automated checks of the saved results, explain.py and the input checks
 artifacts/             model_pipeline.joblib, baseline_logreg.joblib, metadata.json, explainer_config.joblib
 experiments/           CSV records: tuning searches, model comparison, test metrics, explanation evaluation, LIME stability
 notebooks/             01_step1_model_development.ipynb (EDA, models, tuning, evaluation, explanations, saves artifacts)
@@ -59,10 +60,12 @@ best place to understand *how* an explanation is calculated.
 | `to_frame()` | Turns one booking into a table row in exactly the shape the model expects. |
 | `model_output()` / `predict_proba()` | Asks the model for its score (log-odds) and for the cancel / stay probabilities. |
 | `sample_zone()` | Creates fake bookings close to the real one, which is the first step of LIME. |
+| `validate()` | Checks a booking typed into the app. Impossible bookings (no guests, 31 April, 5 weekend nights with no week nights, more days on the waiting list than days booked ahead) are rejected; unusual ones get a warning. |
 | `is_valid()` | Throws away impossible fake bookings, such as zero guests or 31 February. |
 | `explain_lime()` | The full LIME method: sample nearby bookings, ask the model about each, fit a straight-line model, and report how well it fits (local R²). |
 | `explain_shap()` | The SHAP method: how much each detail pushed the score up or down from the average booking. It also checks that the pieces add back up to the model's score. |
 | `top_k()` / `agreement()` | Compares the two methods: do they pick the same top 3 details, and do they push in the same direction? |
+| `lime_proba()` / `class_conflict()` | Turns LIME's local prediction into a probability and flags bookings where LIME and the model fall on different sides of the decision threshold. |
 
 ### 3. Finally `app.py`: the screen you interact with
 
@@ -73,10 +76,10 @@ you can search for it:
 |---|---|
 | `# labels and help` | Friendly names and help text for each input, and how the inputs are grouped into tabs |
 | `# example bookings` | The three example buttons (typical, likely to cancel, likely to stay) |
-| `validate()` | Checks the form before predicting. Errors stop the prediction; warnings only inform. |
+| `validate()` | Checks the form before predicting (rules in `explain.validate()`). Errors stop the prediction; warnings only inform. |
 | `# sidebar` | Model scores and the LIME seed setting |
 | `# header + input` | The booking form and the **Predict** button |
-| `# compute` | Where the app calls `explain.py`: prediction, LIME, SHAP and the comparison |
+| `# compute` | Where the app calls `explain.py`: prediction, LIME, SHAP, the comparison and the LIME/model conflict check |
 | `# result card` | The headline result and the main reasons |
 | `# detail tabs` | The Summary, SHAP, LIME and Compare methods tabs |
 
@@ -141,6 +144,21 @@ The app only reads those files.
 
 Next time you only need steps 3 and 5.
 
+## Run the tests
+
+With the virtual environment active:
+
+```
+pip install pytest
+python -m pytest -q
+```
+
+The tests check that the saved results agree with each other (metadata, experiment tables, chosen LIME settings),
+that SHAP values add up to the model output, that LIME is reproducible for a fixed seed, and that the input checks
+reject impossible bookings. Two further tests recompute the test-set scores and the LIME/SHAP comparison from
+scratch; they need `data/processed/test.csv`, which the notebook writes (Section 19), and are skipped without it.
+You can also point to the file with the `HOTEL_TEST_CSV` environment variable.
+
 ## Re-run the notebook (optional)
 
 Run `notebooks/01_step1_model_development.ipynb` only if you want to reproduce the experiments: data cleaning,
@@ -194,10 +212,16 @@ Models: logistic regression (interpretable baseline), random forest, XGBoost, Li
 
 ## Explanations
 - Both methods explain the **log-odds** of cancellation; probability = 1 / (1 + e^-log-odds).
-- **LIME:** uniform samples within 0.5 standard deviations of the booking, a linear model fitted by least squares,
-  local R² reported (all samples equally weighted).
+- **LIME:** 5,000 uniform samples within **1.0 standard deviation** of the booking (whole numbers stay whole,
+  impossible bookings are removed); each categorical detail switches to another category with probability 0.3.
+  A linear model is fitted by least squares and its local R² reported (all samples equally weighted). The radius
+  and switch rate were chosen in notebook Section 14 on 20 separate test bookings: keep settings with mean R² > 0.7,
+  then pick the most stable across 5 seeds.
 - **SHAP:** `TreeExplainer` with 100 training bookings as background; baseline + SHAP values reconstruct the output.
-- On 50 held-out test bookings: mean LIME local R² 0.875, mean top-3 agreement 0.17, SHAP reconstruction error about 1e-8.
+- On 50 held-out test bookings: mean LIME local R² 0.683 (0.682 on the first 30), mean top-3 agreement 0.227
+  (0.244 on the first 30), directional agreement 1.0 where comparable, SHAP reconstruction error about 1e-8.
+- In 4 of the first 30 bookings (6 of 50) LIME's local prediction falls on the other side of the decision threshold
+  (33%) from the model's. The app shows a warning when this happens, and also when LIME's R² is below 0.7.
   LIME and SHAP often rank different features first because they answer different questions
   (local sensitivity vs. contribution relative to the baseline).
 
